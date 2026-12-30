@@ -70,6 +70,7 @@ struct TabletView: View {
 
 struct MainView: View {
     @ObservedObject var session: Session
+    @ObservedObject var presenter: Presenter
     @State private var showAgentInfo = false
     @State private var showHostHelp = false
 
@@ -90,6 +91,21 @@ struct MainView: View {
                 .disabled(session.frame == nil || !session.serverError.isEmpty)
                 .help(session.serverError.isEmpty ? "Let local clients request a current image and point on the Mac." : session.serverError)
                 if session.running {
+                    if presenter.display == nil {
+                        Menu {
+                            ForEach(presenter.choices, id: \.self) { screen in
+                                Button(screen.localizedName) { presenter.start(on: screen) }
+                            }
+                        } label: { Label("Present", systemImage: "tv") }
+                        .menuStyle(.button).menuIndicator(.hidden).labelStyle(.iconOnly).fixedSize()
+                        .disabled(presenter.choices.isEmpty)
+                        .help(presenter.choices.isEmpty ? "Connect a projector or second display to present."
+                              : "Show only the page, full screen, on another display.")
+                    } else {
+                        Button("Stop presenting", systemImage: "tv.fill") { presenter.stop() }
+                            .labelStyle(.iconOnly).buttonStyle(.borderedProminent)
+                            .keyboardShortcut(".", modifiers: .command).help("Stop presenting (⌘.)")
+                    }
                     Button("Disconnect", systemImage: "pause.fill") { session.pause() }
                         .labelStyle(.iconOnly).help("Disconnect and turn off agent access")
                 }
@@ -167,8 +183,12 @@ struct MainView: View {
                 } else {
                     Text(session.sharing ? "Agents can view and point. Touch is off." : "View only · Agent access off")
                 }
-                if let time = session.refreshed {
-                    Text("\(session.host)  ·  \(time.formatted(date: .omitted, time: .standard))").monospacedDigit().foregroundStyle(.secondary)
+                let time = session.refreshed?.formatted(date: .omitted, time: .standard)
+                if let display = presenter.display {
+                    Text(["Presenting on \(display)", time].compactMap { $0 }.joined(separator: "  ·  "))
+                        .monospacedDigit().lineLimit(1).foregroundStyle(.secondary)
+                } else if let time {
+                    Text("\(session.host)  ·  \(time)").monospacedDigit().foregroundStyle(.secondary)
                 }
             }.font(.callout).multilineTextAlignment(.center)
         }
@@ -177,6 +197,7 @@ struct MainView: View {
 
 final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     let session = Session()
+    private lazy var presenter = Presenter(session: session)
     private var window: NSWindow!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -202,11 +223,12 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         window.minSize = NSSize(width: 394, height: 560)
         window.isReleasedWhenClosed = false
         window.setFrameAutosaveName("MoveLiveMain")
-        let view = NSHostingView(rootView: MainView(session: session))
+        let view = NSHostingView(rootView: MainView(session: session, presenter: presenter))
         view.sizingOptions = [.minSize]
         window.contentView = view
         window.center()
         window.makeKeyAndOrderFront(nil)
+        presenter.controls = window
         session.start()
     }
 

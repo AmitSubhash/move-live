@@ -20,6 +20,14 @@ While connected, Move Live keeps one SSH session open. It checks the screen more
 - With **both** switches on, an agent can propose a tap or swipe. Check the orange target and choose **Allow once** or **Deny**. The request expires if unanswered. The app checks the visible frame again on the tablet before touching it. A page can still change while a gesture is in progress. Never grant an agent permission to approve its own request through desktop automation.
 - **Disconnect** clears the preview and turns off both switches. Closing the window quits the app. Minimizing it does not disconnect. A gesture already in progress may finish. When a connection fails, re-enable sharing and control yourself after reconnection.
 
+## Present on a projector or second display
+
+Connect a projector or second display to the Mac, including over AirPlay as a separate display. Click **Present** (the display icon) and choose it. The page fills that display on black, above the menu bar and any other window there. The Move Live window with the switches, host name and approval prompts stays on your own screen. Agent pointers and gesture targets are not shown to the audience.
+
+Click the icon again or press ⌘. to stop. Presenting also stops when you disconnect, when the Mac sleeps or locks, when that display goes away and when you move the Move Live window onto it. If the connection stalls, the display shows "Waiting for the Move" instead of an old page. The Mac stays awake while presenting.
+
+The page keeps its portrait shape and uses the display's full height. On a 16:9 projector that is about a third of the width.
+
 ## Use with a chat or agent
 
 The app contains a [Model Context Protocol](https://modelcontextprotocol.io/specification/2025-06-18/server/tools) server. Register it as a **stdio** server with the installed executable as `command` and `["mcp"]` as `args`. Use an absolute path, not a quoted shell command inside the JSON. For example:
