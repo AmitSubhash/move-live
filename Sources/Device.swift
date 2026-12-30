@@ -97,93 +97,200 @@ struct ScreenFrame {
     }
 }
 
-enum MoveDevice {
+/// Used only on the session's serial I/O queue. Never replay a failed command.
+final class MoveDevice {
+    private var channel: Channel?
+
+    func close() {
+        channel = nil
+    }
+
     static func validHost(_ host: String) -> Bool {
         guard host.utf8.count <= 255, let first = host.utf8.first, first != 45 else { return false }
         return host.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0)
             || (48...57).contains($0) || "-_.@:".utf8.contains($0) }
     }
 
-    // Known layout on chiappa only. Check the allocation header beside the DRM
-    // mappings before reading the exact surface, without caching process addresses.
-    private static let display = #"""
-    set -eu
+    // One request at a time, no streaming backlog. Only data fields travel on
+    // stdin. Recheck the mapping on every request; xochitl can restart.
+    private static let script = #"""
+    set -euf
+    set -o pipefail
     [ "$(awk 'NR==1 {print $1}' /etc/hwrevision)" = chiappa ] || exit 10
     grep -Fqx 'IMG_VERSION="3.29.1.0"' /etc/os-release || exit 10
-    pid=$(pidof xochitl) || exit 11
-    starts=$(awk '
-        { split($1, a, "-") }
-        NF == 5 && $2 == "rw-p" && a[1] == end { print a[1] }
-        { end = ($6 == "/dev/dri/card0" ? a[2] : "") }
-    ' /proc/$pid/maps) || exit 11
+    locate() {
+        pid=$(pidof xochitl) || exit 11
+        starts=$(awk '
+            { split($1, a, "-") }
+            NF == 5 && $2 == "rw-p" && a[1] == end { print a[1] }
+            { end = ($6 == "/dev/dri/card0" ? a[2] : "") }
+        ' /proc/$pid/maps) || exit 11
+        for start in $starts; do
+            addr=$((0x$start))
+            header=$(dd if=/proc/$pid/mem bs=16 skip=$((addr/16)) count=1 2>/dev/null | base64) || continue
+            [ "$header" = AAAAAAAAAADyb2MAAAAAAA== ] && return 0
+        done
+        exit 11
+    }
     pixels() {
         dd if=/proc/$pid/mem bs=65536 iflag=skip_bytes,count_bytes skip=$((addr+16)) count=\#(ScreenFrame.count) 2>/dev/null
     }
-    for start in $starts; do
-        addr=$((0x$start))
-        header=$(dd if=/proc/$pid/mem bs=16 skip=$((addr/16)) count=1 2>/dev/null | base64)
-        [ "$header" = AAAAAAAAAADyb2MAAAAAAA== ] || continue
+    if command -v openssl >/dev/null; then
+        digest() { pixels | openssl dgst -sha256 -r | cut -d ' ' -f 1; }
+    else
+        digest() { pixels | sha256sum | cut -d ' ' -f 1; }
+    fi
+    touch_ready() {
+        [ "$(uname -m)" = aarch64 ] &&
+        [ "$(cat /sys/class/input/event3/device/name)" = 'Elan touch input' ] &&
+        [ -c /dev/input/event3 ] && command -v usleep >/dev/null &&
+        evtest --query /dev/input/event3 EV_KEY BTN_TOUCH
+    }
+    contact() (
+        exec 3>/dev/input/event3
+        trap 'printf "%s" "$lift" | base64 -d >&3' EXIT
+        trap 'exit 14' HUP INT TERM
+        for packet in $moves; do
+            printf '%s' "$packet" | base64 -d >&3
+            usleep "$delay"
+        done
+    )
+    while read -r action expected lift moves; do
+        locate
+        case "$action" in
+            view)
+                if [ "$expected" != - ] && [ "$(digest)" = "$expected" ]; then
+                    printf SAME
+                else
+                    printf PAGE
+                    pixels
+                    printf DONE
+                fi ;;
+            tap|swipe)
+                if [ "$(digest)" != "$expected" ]; then printf STAL; continue; fi
+                if ! touch_ready; then printf BUSY; continue; fi
+                if [ "$action" = tap ]; then delay=65000; else delay=17000; fi
+                contact
+                printf SENT ;;
+            *) exit 14 ;;
+        esac
+    done
     """#
 
-    private static func run(_ script: String, on host: String, limit: Int) throws -> Data {
-        guard validHost(host) else { throw Failure("Use a single SSH alias or user@host.") }
-        let process = Process(), pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        process.arguments = ["-nTC", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=3",
-                             "-oClearAllForwardings=yes", "-oForwardAgent=no", "-oForwardX11=no", "--", host, script]
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 7, execute: deadline)
-        defer { deadline.cancel(); try? pipe.fileHandleForReading.close() }
-        var data = Data()
-        data.reserveCapacity(limit)
-        while let part = try pipe.fileHandleForReading.read(upToCount: min(131072, limit + 1 - data.count)), !part.isEmpty {
-            data.append(part)
-            if data.count > limit {
-                process.terminate()
-                throw Failure("Unexpected SSH output. Check the host alias.")
+    private final class Channel {
+        let host: String
+        let process = Process()
+        let input = Pipe(), output = Pipe()
+
+        init(host: String) throws {
+            guard validHost(host) else { throw Failure("Use a single SSH alias or user@host.") }
+            self.host = host
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            process.arguments = ["-TC", "-oStdinNull=no", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+                                 "-oConnectTimeout=3", "-oClearAllForwardings=yes", "-oForwardAgent=no",
+                                 "-oForwardX11=no", "--", host, script]
+            process.standardInput = input
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+        }
+
+        deinit {
+            try? input.fileHandleForWriting.close()
+            if process.isRunning { process.terminate() }
+        }
+
+        func request<T>(_ line: String, read: (FileHandle) throws -> T) throws -> T {
+            let deadline = DispatchWorkItem { [process] in if process.isRunning { process.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 7, execute: deadline)
+            defer { deadline.cancel() }
+            do {
+                try input.fileHandleForWriting.write(contentsOf: Data((line + "\n").utf8))
+                return try read(output.fileHandleForReading)
+            } catch {
+                if !process.isRunning {
+                    switch process.terminationStatus {
+                    case 10: throw Failure("This build requires a Paper Pro Move on firmware 3.29.1.0.")
+                    case 11: throw Failure("Could not locate the Move display. Wake the tablet and reconnect.")
+                    default: throw Failure("Check Wi-Fi or USB, the SSH alias, trusted key and tablet power.")
+                    }
+                }
+                throw error
             }
         }
-        process.waitUntilExit()
-        switch process.terminationStatus {
-        case 0: return data
-        case 10: throw Failure("This build requires a Paper Pro Move on firmware 3.29.1.0.")
-        case 11: throw Failure("Could not locate the Move display. Wake the tablet and reconnect.")
-        case 12: throw Failure("Screen changed. Look again before sending a gesture.")
-        case 13: throw Failure("Touch unavailable or a finger is on the screen.")
-        default: throw Failure("Check Wi-Fi or USB, the SSH alias, trusted key and tablet power.")
+    }
+
+    // SSH can split even a four-byte marker across reads.
+    private static func readExactly(_ count: Int, from input: FileHandle) throws -> Data {
+        var bytes = Data(count: count)
+        try bytes.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+            var offset = 0
+            while offset < count {
+                let n = Darwin.read(input.fileDescriptor, buffer.baseAddress! + offset, count - offset)
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else { throw Failure("The connection to the Move ended.") }
+                offset += n
+            }
+        }
+        return bytes
+    }
+
+    private static func marker(_ input: FileHandle) throws -> String {
+        String(decoding: try readExactly(4, from: input), as: UTF8.self)
+    }
+
+    static func readFrame(from input: FileHandle, host: String, previous: ScreenFrame?) throws -> ScreenFrame {
+        switch try marker(input) {
+        case "SAME":
+            guard let previous, previous.host == host else { throw Failure("Missing previous Move frame.") }
+            return previous
+        case "PAGE":
+            let bytes = try readExactly(ScreenFrame.count, from: input)
+            guard try marker(input) == "DONE" else { throw Failure("Invalid Move frame boundary.") }
+            return try ScreenFrame(pixels: bytes, host: host)
+        default: throw Failure("Unexpected SSH output. Check the host alias.")
         }
     }
 
-    static func capture(host: String) throws -> ScreenFrame {
-        let bytes = try run(display + "\n    pixels\n    exit 0\ndone\nexit 11", on: host, limit: ScreenFrame.count)
-        return try ScreenFrame(pixels: bytes, host: host)
+    func capture(host: String, previous: ScreenFrame?) throws -> ScreenFrame {
+        let active: Channel
+        if let channel, channel.host == host {
+            active = channel
+        } else {
+            active = try Channel(host: host)
+            channel = active
+        }
+        let digest = previous.flatMap { $0.host == host ? $0.digest : nil } ?? "-"
+        do {
+            return try active.request("view \(digest)") {
+                try Self.readFrame(from: $0, host: host, previous: previous)
+            }
+        } catch {
+            close()
+            throw error
+        }
     }
 
-    static func send(_ touch: Touch, on frame: ScreenFrame) throws {
+    func send(_ touch: Touch, on frame: ScreenFrame) throws {
+        guard let channel, channel.host == frame.host else { throw Failure("Reconnect before sending a gesture.") }
         let packets = touch.packets
-        func emit(_ data: Data) -> String { "printf '%s' '\(data.base64EncodedString())' | base64 -d >&3" }
-        let delay = touch.end == nil ? 65000 : 17000
-        let moves = packets.dropLast().map { "\(emit($0))\n    usleep \(delay)" }.joined(separator: "\n    ")
-        // Compare on the tablet, not just against a potentially stale Mac preview.
-        // One shell owns the contact through release, including SSH hangups.
-        let action = #"""
-            [ "$(uname -m)" = aarch64 ] || exit 13
-            [ "$(cat /sys/class/input/event3/device/name)" = 'Elan touch input' ] || exit 13
-            [ -c /dev/input/event3 ] && command -v usleep >/dev/null || exit 13
-            [ "$(pixels | sha256sum | cut -d ' ' -f 1)" = '\#(frame.digest)' ] || exit 12
-            evtest --query /dev/input/event3 EV_KEY BTN_TOUCH || exit 13
-            exec 3>/dev/input/event3
-            lift() { \#(emit(packets.last!)); }
-            trap lift EXIT
-            trap 'exit 14' HUP INT TERM
-            \#(moves)
-            exit 0
-        done
-        exit 11
-        """#
-        _ = try run(display + "\n" + action, on: frame.host, limit: 0)
+        let moves = packets.dropLast().map { $0.base64EncodedString() }.joined(separator: " ")
+        let action = touch.end == nil ? "tap" : "swipe"
+        let request = "\(action) \(frame.digest) \(packets.last!.base64EncodedString()) \(moves)"
+        let reply: String
+        do {
+            reply = try channel.request(request, read: Self.marker)
+        } catch {
+            close()
+            throw error
+        }
+        switch reply {
+        case "SENT": return
+        case "STAL": throw Failure("Screen changed. Look again before sending a gesture.")
+        case "BUSY": throw Failure("Touch unavailable or a finger is on the screen.")
+        default:
+            close()
+            throw Failure("Could not confirm the gesture. Check the tablet.")
+        }
     }
 }

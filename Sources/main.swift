@@ -216,6 +216,8 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
 
 let arguments = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-psn_") }
 if !arguments.isEmpty { exit(AgentCLI.run(Array(arguments))) }
+// A sleeping tablet can close the SSH pipe between two frame requests.
+signal(SIGPIPE, SIG_IGN)
 let application = NSApplication.shared
 let delegate = ApplicationDelegate()
 application.setActivationPolicy(.regular)

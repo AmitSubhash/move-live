@@ -31,6 +31,8 @@ final class Session: ObservableObject {
     @Published var host = UserDefaults.standard.string(forKey: "MoveHost") ?? "rm-move-wifi"
 
     private let server = AgentServer()
+    private let device = MoveDevice()
+    private var lastChange = Date.distantPast
     private let io = DispatchQueue(label: "MoveLive.device", qos: .userInitiated)
     private var generation = 0
     private var inFlight = false
@@ -52,7 +54,7 @@ final class Session: ObservableObject {
                 self.handle(request, reply: reply)
             }
         } catch { serverError = "Agent access unavailable: \(error.localizedDescription)" }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in self?.refresh() }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in self?.refresh() }
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(suspend(_:)), name: name, object: nil)
         }
@@ -82,6 +84,7 @@ final class Session: ObservableObject {
         inFlight = false
         sending = false
         unavailable("")
+        io.async { [device] in device.close() }
     }
 
     func setControl(_ on: Bool) {
@@ -136,10 +139,11 @@ final class Session: ObservableObject {
         if frame != nil && !current { unavailable("Connection stalled. Reconnecting…") }
         guard !inFlight, !sending, now >= nextPull else { return }
         inFlight = true
-        nextPull = now.addingTimeInterval(1.5)
-        let version = generation, destination = host
+        // Follow strokes and page turns closely, then back off on a still page.
+        nextPull = now.addingTimeInterval(now.timeIntervalSince(lastChange) < 2 ? 0.15 : 0.35)
+        let version = generation, destination = host, previous = frame
         io.async {
-            let result = Result { try MoveDevice.capture(host: destination) }
+            let result = Result { try self.device.capture(host: destination, previous: previous) }
             DispatchQueue.main.async {
                 guard version == self.generation else { return }
                 self.inFlight = false
@@ -160,6 +164,7 @@ final class Session: ObservableObject {
             lastRead = nil
             pointer = nil
             frame = latest
+            lastChange = Date()
         }
         refreshed = Date()
         problem = ""
@@ -267,16 +272,16 @@ final class Session: ObservableObject {
                 }
                 return
             }
-            let outcome = Result { try MoveDevice.send(touch, on: target) }
-            // Allow the tablet to compose its new page before reporting feedback.
-            self.io.asyncAfter(deadline: .now() + 0.4) {
-                let result = Result { try MoveDevice.capture(host: target.host) }
+            let outcome = Result { try self.device.send(touch, on: target) }
+            self.io.asyncAfter(deadline: .now() + 0.06) {
+                guard DispatchQueue.main.sync(execute: { version == self.generation && self.running }) else { return }
+                let result = Result { try self.device.capture(host: target.host, previous: target) }
                 DispatchQueue.main.async {
                     guard version == self.generation else { return }
                     let callback = self.replyAfterGesture
                     self.replyAfterGesture = nil
                     self.sending = false
-                    self.nextPull = Date().addingTimeInterval(1)
+                    self.nextPull = Date().addingTimeInterval(0.1)
                     switch result {
                     case .failure(let error):
                         self.unavailable(error.localizedDescription)

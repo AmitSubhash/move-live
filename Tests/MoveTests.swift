@@ -40,6 +40,16 @@ struct MoveTests {
         precondition(image.pixelsWide == 954 && image.pixelsHigh == 1696)
         let red = image.colorAt(x: 0, y: 0)!.usingColorSpace(.sRGB)!
         precondition(red.redComponent > 0.99 && red.blueComponent < 0.01)
+        // A repeat reuses the last verified frame, never another tablet's pixels.
+        let stream = Pipe()
+        try stream.fileHandleForWriting.write(contentsOf: Data("SAMESAMEPAGEshort".utf8))
+        try stream.fileHandleForWriting.close()
+        let input = stream.fileHandleForReading
+        let repeated = try MoveDevice.readFrame(from: input, host: "example", previous: live)
+        precondition(repeated.image === live.image)
+        precondition((try? MoveDevice.readFrame(from: input, host: "other", previous: live)) == nil)
+        precondition((try? MoveDevice.readFrame(from: input, host: "example", previous: live)) == nil)
+        precondition((try? MoveDevice.readFrame(from: input, host: "example", previous: nil)) == nil)
         pixels[3] = 0
         precondition((try? ScreenFrame(pixels: pixels, host: "example")) == nil)
         precondition((try? ScreenFrame(pixels: Data(), host: "example")) == nil)

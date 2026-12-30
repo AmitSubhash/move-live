@@ -11,6 +11,8 @@ Mirror a reMarkable Paper Pro Move in color on macOS. Click the mirror to tap th
 3. Enter a trusted SSH host alias or `user@host` and click **Connect**. Use the same destination as a working Terminal connection to your own tablet. The account needs permission to read the display buffer and, for control, access the touch device. Move Live uses the Mac's OpenSSH with strict host verification and no password prompt. It remembers the host, not a password.
 4. Leave **Control** and **Agents** off for a private mirror. The time under the page is the last successful read. This is a sampled view, not a video stream.
 
+While connected, Move Live keeps one SSH session open. It checks the screen more frequently while it changes and skips the image transfer when the page is unchanged. Disconnect to stop the checks and close the session.
+
 ## Control and sharing
 
 - **Control** sends real finger gestures from the Mac. Click once to tap or drag and release to swipe. Don't touch the tablet at the same time. A tap can change or delete data just like a finger. Wait for the refreshed screen before acting again.
