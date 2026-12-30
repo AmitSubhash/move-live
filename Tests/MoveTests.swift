@@ -5,12 +5,28 @@ struct MoveTests {
     static func main() throws {
         // The panel is cropped, so the right edge is 953, not 959.
         let size = CGSize(width: 477, height: 848)
-        precondition(Pixel.at(.zero, in: size) == Pixel(0, 0))
-        precondition(Pixel.at(CGPoint(x: 476.9, y: 847.9), in: size) == Pixel(953, 1695))
-        precondition(Pixel.at(CGPoint(x: 477, y: 1), in: size) == nil)
+        let upright = Turn(0)
+        precondition(upright.pixel(at: .zero, in: size) == Pixel(0, 0))
+        precondition(upright.pixel(at: CGPoint(x: 476.9, y: 847.9), in: size) == Pixel(953, 1695))
+        precondition(upright.pixel(at: CGPoint(x: 477, y: 1), in: size) == nil)
         precondition(Pixel(-1, 0) == nil && Pixel(0, 1696) == nil)
         let first = Pixel(0, 0)!, last = Pixel(953, 1695)!
         precondition(last.touchX == 1248 && last.touchY == 2208)
+        // Tablet held sideways: a click on the turned picture lands on the pixel shown there.
+        let wide = CGSize(width: 848, height: 477)
+        precondition(Turn(1).pixel(at: CGPoint(x: 847.9, y: 0.1), in: wide) == first)
+        precondition(Turn(1).pixel(at: CGPoint(x: 0.1, y: 0.1), in: wide) == Pixel(0, 1695))
+        precondition(Turn(1).pixel(at: CGPoint(x: 847.9, y: 476.9), in: wide) == Pixel(953, 0))
+        precondition(Turn(3).pixel(at: CGPoint(x: 0.1, y: 476.9), in: wide) == first)
+        precondition(Turn(2).pixel(at: CGPoint(x: 476.9, y: 847.9), in: size) == first)
+        precondition(Turn(1).pixel(at: CGPoint(x: 848, y: 1), in: wide) == nil)
+        precondition(Turn(5) == Turn(1) && Turn(-1) == Turn(3) && Turn(1).sideways && !Turn(2).sideways)
+        for quarters in 0..<4 {
+            let turn = Turn(quarters), shape = turn.sideways ? wide : size
+            for pixel in [first, last, Pixel(953, 0)!, Pixel(0, 1695)!, Pixel(400, 1000)!] {
+                precondition(turn.pixel(at: turn.point(of: pixel, in: shape), in: shape) == pixel)
+            }
+        }
         let swipe = Touch(start: last, end: first)
         let packets = swipe.packets
         precondition(packets.allSatisfy { $0.count.isMultiple(of: 24) })

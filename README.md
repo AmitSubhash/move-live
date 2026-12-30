@@ -13,6 +13,8 @@ Mirror a reMarkable Paper Pro Move in color on macOS. Click the mirror to tap th
 
 While connected, Move Live keeps one SSH session open. It checks the screen more frequently while it changes and skips the image transfer when the page is unchanged. Disconnect to stop the checks and close the session.
 
+Holding the Move sideways? Click **Turn the picture** (the rotate icon) until it is upright. The Mac window and the presentation both turn, and the app remembers it. Agents still receive the tablet's own portrait picture, unturned.
+
 ## Control and sharing
 
 - **Control** sends real finger gestures from the Mac. Click once to tap or drag and release to swipe. Don't touch the tablet at the same time. A tap can change or delete data just like a finger. Wait for the refreshed screen before acting again.
@@ -26,7 +28,7 @@ Connect a projector or second display to the Mac, including over AirPlay as a se
 
 Click the icon again or press ⌘. to stop. Presenting also stops when you disconnect, when the Mac sleeps or locks, when that display goes away and when you move the Move Live window onto it. If the connection stalls, the display shows "Waiting for the Move" instead of an old page. The Mac stays awake while presenting.
 
-The page keeps its portrait shape and uses the display's full height. On a 16:9 projector that is about a third of the width.
+An upright page uses the display's full height, about a third of a 16:9 projector's width. Hold the Move sideways and turn the picture to fill the display.
 
 ## Use with a chat or agent
 

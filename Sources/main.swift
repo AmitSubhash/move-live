@@ -1,15 +1,11 @@
 import AppKit
+import Combine
 import SwiftUI
 
 struct TabletView: View {
     @ObservedObject var session: Session
     @State private var dragToken: String?
     @State private var trail: (CGPoint, CGPoint)?
-
-    private func position(_ pixel: Pixel, in size: CGSize) -> CGPoint {
-        CGPoint(x: (CGFloat(pixel.x) + 0.5) * size.width / CGFloat(Pixel.width),
-                y: (CGFloat(pixel.y) + 0.5) * size.height / CGFloat(Pixel.height))
-    }
 
     private func indicator(_ start: CGPoint, _ end: CGPoint? = nil, tint: Color) -> some View {
         ZStack(alignment: .topLeading) {
@@ -33,8 +29,8 @@ struct TabletView: View {
             .onEnded { event in
                 defer { trail = nil; dragToken = nil }
                 guard let token = dragToken,
-                      let start = Pixel.at(event.startLocation, in: size),
-                      let end = Pixel.at(event.location, in: size) else { return }
+                      let start = session.turns.pixel(at: event.startLocation, in: size),
+                      let end = session.turns.pixel(at: event.location, in: size) else { return }
                 let isTap = hypot(event.translation.width, event.translation.height) < 6
                 session.send(Touch(start: start, end: isTap ? nil : end), seen: token)
             }
@@ -42,25 +38,23 @@ struct TabletView: View {
 
     var body: some View {
         GeometryReader { area in
-            let size = area.size
+            let size = area.size, turn = session.turns
             if let frame = session.frame {
-                Image(decorative: frame.image, scale: 1)
-                    .resizable().interpolation(.high)
-                    .frame(width: size.width, height: size.height)
+                TurnedPage(image: frame.image, turn: turn, size: size)
                     .accessibilityLabel("Live Paper Pro Move display")
                     .contentShape(Rectangle())
                     .gesture(gesture(in: size))
                 if let proposal = session.proposed {
                     let touch = proposal.touch
-                    indicator(position(touch.start, in: size), touch.end.map { position($0, in: size) }, tint: .orange)
+                    indicator(turn.point(of: touch.start, in: size), touch.end.map { turn.point(of: $0, in: size) }, tint: .orange)
                 } else if let trail {
                     indicator(trail.0, trail.1, tint: .teal)
                 } else if let dot = session.pointer {
-                    indicator(position(dot, in: size), tint: .blue)
+                    indicator(turn.point(of: dot, in: size), tint: .blue)
                 }
             }
         }
-        .aspectRatio(CGFloat(Pixel.width) / CGFloat(Pixel.height), contentMode: .fit)
+        .aspectRatio(session.turns.aspect, contentMode: .fit)
         .background(.white)
         .clipShape(RoundedRectangle(cornerRadius: 5))
         .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
@@ -91,6 +85,8 @@ struct MainView: View {
                 .disabled(session.frame == nil || !session.serverError.isEmpty)
                 .help(session.serverError.isEmpty ? "Let local clients request a current image and point on the Mac." : session.serverError)
                 if session.running {
+                    Button("Turn the picture", systemImage: "rotate.right") { session.turn() }
+                        .labelStyle(.iconOnly).help("Turn the picture a quarter turn, for a tablet held sideways")
                     if presenter.display == nil {
                         Menu {
                             ForEach(presenter.choices, id: \.self) { screen in
@@ -123,7 +119,7 @@ struct MainView: View {
             Divider()
             footer.frame(maxWidth: .infinity).padding(.horizontal, 12).frame(height: 54)
         }
-        .frame(minWidth: 394, minHeight: 530)
+        .frame(minWidth: 430, minHeight: 530)
         .alert("Share the Move with local agents?", isPresented: $showAgentInfo) {
             Button("Cancel", role: .cancel) {}
             Button("Share this session") { session.setSharing(true) }
@@ -199,6 +195,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     let session = Session()
     private lazy var presenter = Presenter(session: session)
     private var window: NSWindow!
+    private var turned: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
@@ -216,11 +213,11 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         editItem.submenu = editMenu
         NSApp.mainMenu = menu
         let height = min(860, (NSScreen.main?.visibleFrame.height ?? 850) - 74)
-        let size = CGSize(width: max(412, (height - 124) * 9 / 16 + 24), height: height)
+        let size = CGSize(width: max(430, (height - 124) * 9 / 16 + 24), height: height)
         window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                           styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "Move Live"
-        window.minSize = NSSize(width: 394, height: 560)
+        window.minSize = NSSize(width: 430, height: 560)
         window.isReleasedWhenClosed = false
         window.setFrameAutosaveName("MoveLiveMain")
         let view = NSHostingView(rootView: MainView(session: session, presenter: presenter))
@@ -229,7 +226,28 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         window.center()
         window.makeKeyAndOrderFront(nil)
         presenter.controls = window
+        turned = session.$turns.dropFirst().sink { [weak self] turn in
+            guard let self else { return }
+            self.reshape(from: self.session.turns, to: turn)
+        }
         session.start()
+    }
+
+    /// Keep the picture the same size when it turns between upright and sideways.
+    private func reshape(from old: Turn, to new: Turn) {
+        guard old.sideways != new.sideways, !window.styleMask.contains(.fullScreen),
+              let content = window.contentView?.frame.size else { return }
+        let margin = CGSize(width: 24, height: 126)   // padding beside the page; toolbar, footer and dividers
+        let width = min(content.width - margin.width, (content.height - margin.height) * old.aspect)
+        var frame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: width / old.aspect + margin.width,
+                                                            height: width + margin.height))
+        let visible = window.screen?.visibleFrame ?? window.frame
+        frame.size.width = min(max(frame.width, window.minSize.width), visible.width)
+        frame.size.height = min(max(frame.height, window.minSize.height), visible.height)
+        // Keep the title bar where it is unless that would leave the screen.
+        frame.origin.x = max(visible.minX, min(window.frame.minX, visible.maxX - frame.width))
+        frame.origin.y = max(visible.minY, min(window.frame.maxY - frame.height, visible.maxY - frame.height))
+        window.setFrame(frame, display: true, animate: true)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

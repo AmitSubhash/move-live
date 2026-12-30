@@ -15,14 +15,50 @@ struct Pixel: Equatable {
         self.y = y
     }
 
-    static func at(_ point: CGPoint, in size: CGSize) -> Pixel? {
-        guard point.x >= 0, point.y >= 0, point.x < size.width, point.y < size.height else { return nil }
-        return Pixel(Int(point.x * CGFloat(width) / size.width), Int(point.y * CGFloat(height) / size.height))
-    }
-
     // Elan touch reports inclusive axis maxima; it does not use display pixels.
     var touchX: Int { (x * 1248 + (Self.width - 1) / 2) / (Self.width - 1) }
     var touchY: Int { (y * 2208 + (Self.height - 1) / 2) / (Self.height - 1) }
+}
+
+/// Quarter turns clockwise applied to the picture of a tablet held sideways.
+/// The tablet always reports its screen in portrait; only the Mac's view of it turns.
+struct Turn: Equatable {
+    let quarters: Int
+
+    init(_ quarters: Int) { self.quarters = (quarters % 4 + 4) % 4 }
+
+    var sideways: Bool { quarters % 2 == 1 }
+
+    /// Width over height of the turned picture.
+    var aspect: CGFloat {
+        sideways ? CGFloat(Pixel.height) / CGFloat(Pixel.width) : CGFloat(Pixel.width) / CGFloat(Pixel.height)
+    }
+
+    /// The tablet pixel under a point of the turned picture.
+    func pixel(at point: CGPoint, in size: CGSize) -> Pixel? {
+        guard point.x >= 0, point.y >= 0, point.x < size.width, point.y < size.height else { return nil }
+        let columns = sideways ? Pixel.height : Pixel.width, rows = sideways ? Pixel.width : Pixel.height
+        let i = Int(point.x * CGFloat(columns) / size.width), j = Int(point.y * CGFloat(rows) / size.height)
+        switch quarters {
+        case 1: return Pixel(j, Pixel.height - 1 - i)
+        case 2: return Pixel(Pixel.width - 1 - i, Pixel.height - 1 - j)
+        case 3: return Pixel(Pixel.width - 1 - j, i)
+        default: return Pixel(i, j)
+        }
+    }
+
+    /// Where the centre of a tablet pixel lands on the turned picture.
+    func point(of pixel: Pixel, in size: CGSize) -> CGPoint {
+        let u = (CGFloat(pixel.x) + 0.5) / CGFloat(Pixel.width), v = (CGFloat(pixel.y) + 0.5) / CGFloat(Pixel.height)
+        let s: CGFloat, t: CGFloat
+        switch quarters {
+        case 1: s = 1 - v; t = u
+        case 2: s = 1 - u; t = 1 - v
+        case 3: s = v; t = 1 - u
+        default: s = u; t = v
+        }
+        return CGPoint(x: s * size.width, y: t * size.height)
+    }
 }
 
 struct Touch: Equatable {

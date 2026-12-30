@@ -29,6 +29,8 @@ final class Session: ObservableObject {
     @Published private(set) var problem = ""
     @Published private(set) var serverError = ""
     @Published var host = UserDefaults.standard.string(forKey: "MoveHost") ?? "rm-move-wifi"
+    /// How the picture is turned on the Mac. Agents still receive the tablet's own portrait frame.
+    @Published private(set) var turns = Turn(UserDefaults.standard.integer(forKey: "MoveTurns"))
 
     private let server = AgentServer()
     private let device = MoveDevice()
@@ -90,6 +92,11 @@ final class Session: ObservableObject {
     func setControl(_ on: Bool) {
         control = on && current
         if !control { decline() }
+    }
+
+    func turn() {
+        turns = Turn(turns.quarters + 1)
+        UserDefaults.standard.set(turns.quarters, forKey: "MoveTurns")
     }
 
     func setSharing(_ on: Bool) {

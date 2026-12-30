@@ -2,6 +2,21 @@ import AppKit
 import Combine
 import SwiftUI
 
+/// The tablet's picture, turned to match how the tablet is held. Fills a view of the turned shape.
+struct TurnedPage: View {
+    let image: CGImage
+    let turn: Turn
+    let size: CGSize
+
+    var body: some View {
+        Image(decorative: image, scale: 1)
+            .resizable().interpolation(.high)
+            .frame(width: turn.sideways ? size.height : size.width, height: turn.sideways ? size.width : size.height)
+            .rotationEffect(.degrees(Double(turn.quarters) * 90))
+            .frame(width: size.width, height: size.height)
+    }
+}
+
 /// What the audience sees: the page alone, as large as it fits.
 struct PresentationView: View {
     @ObservedObject var session: Session
@@ -10,9 +25,10 @@ struct PresentationView: View {
         ZStack {
             Color.black
             if let frame = session.frame {
-                Image(decorative: frame.image, scale: 1)
-                    .resizable().interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
+                GeometryReader { area in
+                    TurnedPage(image: frame.image, turn: session.turns, size: area.size)
+                }
+                .aspectRatio(session.turns.aspect, contentMode: .fit)
             } else {
                 Text("Waiting for the Move").font(.title).foregroundStyle(.gray)
             }
