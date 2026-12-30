@@ -1,0 +1,223 @@
+import AppKit
+import SwiftUI
+
+struct TabletView: View {
+    @ObservedObject var session: Session
+    @State private var dragToken: String?
+    @State private var trail: (CGPoint, CGPoint)?
+
+    private func position(_ pixel: Pixel, in size: CGSize) -> CGPoint {
+        CGPoint(x: (CGFloat(pixel.x) + 0.5) * size.width / CGFloat(Pixel.width),
+                y: (CGFloat(pixel.y) + 0.5) * size.height / CGFloat(Pixel.height))
+    }
+
+    private func indicator(_ start: CGPoint, _ end: CGPoint? = nil, tint: Color) -> some View {
+        ZStack(alignment: .topLeading) {
+            if let end {
+                Path { path in path.move(to: start); path.addLine(to: end) }
+                    .stroke(tint, style: StrokeStyle(lineWidth: 3, lineCap: .round, dash: [5, 4]))
+                Circle().fill(tint).frame(width: 9, height: 9).position(end)
+            }
+            Circle().fill(tint.opacity(0.2)).stroke(tint, lineWidth: 3)
+                .frame(width: 26, height: 26).shadow(color: .white, radius: 1).position(start)
+        }.allowsHitTesting(false)
+    }
+
+    private func gesture(in size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { event in
+                guard session.control, !session.sending, session.proposed == nil else { return }
+                if dragToken == nil { dragToken = session.token }
+                trail = (event.startLocation, event.location)
+            }
+            .onEnded { event in
+                defer { trail = nil; dragToken = nil }
+                guard let token = dragToken,
+                      let start = Pixel.at(event.startLocation, in: size),
+                      let end = Pixel.at(event.location, in: size) else { return }
+                let isTap = hypot(event.translation.width, event.translation.height) < 6
+                session.send(Touch(start: start, end: isTap ? nil : end), seen: token)
+            }
+    }
+
+    var body: some View {
+        GeometryReader { area in
+            let size = area.size
+            if let frame = session.frame {
+                Image(decorative: frame.image, scale: 1)
+                    .resizable().interpolation(.high)
+                    .frame(width: size.width, height: size.height)
+                    .accessibilityLabel("Live Paper Pro Move display")
+                    .contentShape(Rectangle())
+                    .gesture(gesture(in: size))
+                if let proposal = session.proposed {
+                    let touch = proposal.touch
+                    indicator(position(touch.start, in: size), touch.end.map { position($0, in: size) }, tint: .orange)
+                } else if let trail {
+                    indicator(trail.0, trail.1, tint: .teal)
+                } else if let dot = session.pointer {
+                    indicator(position(dot, in: size), tint: .blue)
+                }
+            }
+        }
+        .aspectRatio(CGFloat(Pixel.width) / CGFloat(Pixel.height), contentMode: .fit)
+        .background(.white)
+        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+        .onChange(of: session.token) { _, _ in trail = nil; dragToken = nil }
+    }
+}
+
+struct MainView: View {
+    @ObservedObject var session: Session
+    @State private var showAgentInfo = false
+    @State private var showHostHelp = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                HStack(spacing: 6) {
+                    Circle().fill(session.frame != nil ? Color.green : Color.secondary).frame(width: 7, height: 7)
+                    Text(session.frame != nil ? "Live" : session.running ? "Waiting" : "Offline").fontWeight(.medium)
+                }
+                Spacer()
+                Toggle("Control", isOn: Binding(get: { session.control }, set: session.setControl))
+                    .disabled(session.frame == nil || session.sending)
+                    .help("Send clicks and drags to the real Move. Agent touches still require approval.")
+                Toggle("Agents", isOn: Binding(get: { session.sharing }, set: { on in
+                    if on { showAgentInfo = true } else { session.setSharing(false) }
+                }))
+                .disabled(session.frame == nil || !session.serverError.isEmpty)
+                .help(session.serverError.isEmpty ? "Let local clients request a current image and point on the Mac." : session.serverError)
+                if session.running {
+                    Button("Disconnect", systemImage: "pause.fill") { session.pause() }
+                        .labelStyle(.iconOnly).help("Disconnect and turn off agent access")
+                }
+            }
+            .toggleStyle(.switch).controlSize(.small).padding(.horizontal, 16).frame(height: 46)
+            Divider()
+            ZStack {
+                Color(nsColor: .underPageBackgroundColor)
+                if session.frame != nil {
+                    TabletView(session: session).padding(12)
+                } else {
+                    connection.padding(26)
+                }
+            }
+            Divider()
+            footer.frame(maxWidth: .infinity).padding(.horizontal, 12).frame(height: 54)
+        }
+        .frame(minWidth: 394, minHeight: 530)
+        .alert("Share the Move with local agents?", isPresented: $showAgentInfo) {
+            Button("Cancel", role: .cancel) {}
+            Button("Share this session") { session.setSharing(true) }
+        } message: {
+            Text("While Agents is on, programs running as you can request the visible page, including menus and private documents. A chat may send it to its AI provider. Each agent tap or swipe needs Control and your approval. Disconnect to stop.")
+        }
+    }
+
+    private var connection: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "ipad").font(.system(size: 38, weight: .light))
+                .foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(session.running ? "Waiting for your Move" : "Connect your Move").font(.title2.weight(.semibold))
+            if session.running {
+                if session.problem.isEmpty { ProgressView().controlSize(.small) }
+                else { Text(session.problem).foregroundStyle(.secondary) }
+                Button("Edit connection") { session.pause() }
+            } else {
+                Text("Use the SSH connection you already trust over Wi-Fi or USB.").foregroundStyle(.secondary)
+                HStack {
+                    TextField("SSH alias or user@host", text: $session.host).textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("SSH host")
+                    Button("Connect") { session.connect() }.keyboardShortcut(.defaultAction)
+                        .disabled(!MoveDevice.validHost(session.host))
+                }.controlSize(.large)
+                DisclosureGroup("Connection requirements", isExpanded: $showHostHelp) {
+                    Text("Paper Pro Move, firmware 3.29.1.0. Use a trusted SSH key with an existing developer-mode connection. Enabling developer mode can erase the tablet. Back up before changing the device.")
+                        .font(.callout).foregroundStyle(.secondary).padding(.top, 6)
+                }.multilineTextAlignment(.leading)
+            }
+        }.frame(maxWidth: 330).multilineTextAlignment(.center)
+    }
+
+    @ViewBuilder private var footer: some View {
+        if let proposal = session.proposed {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(proposal.touch.end == nil ? "Agent requests a tap" : "Agent requests a swipe").font(.callout.bold())
+                    let start = proposal.touch.start
+                    let destination = proposal.touch.end.map { " to (\($0.x), \($0.y))" } ?? ""
+                    Text("On Move: (\(start.x), \(start.y))\(destination)").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Deny") { session.decline() }.keyboardShortcut(.cancelAction)
+                Button("Allow once") { session.approve() }.buttonStyle(.borderedProminent)
+            }
+        } else {
+            VStack(spacing: 3) {
+                if session.sending {
+                    Text("Checking the Move…")
+                } else if !session.notice.isEmpty {
+                    Text(session.notice)
+                } else if !session.serverError.isEmpty {
+                    Text(session.serverError)
+                } else if session.control {
+                    Text("Click to tap or drag to swipe on the Move.")
+                } else {
+                    Text(session.sharing ? "Agents can view and point. Touch is off." : "View only · Agent access off")
+                }
+                if let time = session.refreshed {
+                    Text("\(session.host)  ·  \(time.formatted(date: .omitted, time: .standard))").monospacedDigit().foregroundStyle(.secondary)
+                }
+            }.font(.callout).multilineTextAlignment(.center)
+        }
+    }
+}
+
+final class ApplicationDelegate: NSObject, NSApplicationDelegate {
+    let session = Session()
+    private var window: NSWindow!
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let menu = NSMenu()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Quit Move Live", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let applicationItem = NSMenuItem()
+        menu.addItem(applicationItem)
+        applicationItem.submenu = appMenu
+        let editMenu = NSMenu(title: "Edit")
+        for (title, action, key) in [("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
+            editMenu.addItem(withTitle: title, action: Selector(action), keyEquivalent: key)
+        }
+        let editItem = NSMenuItem()
+        menu.addItem(editItem)
+        editItem.submenu = editMenu
+        NSApp.mainMenu = menu
+        let height = min(860, (NSScreen.main?.visibleFrame.height ?? 850) - 74)
+        let size = CGSize(width: max(412, (height - 124) * 9 / 16 + 24), height: height)
+        window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                          styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        window.title = "Move Live"
+        window.minSize = NSSize(width: 394, height: 560)
+        window.isReleasedWhenClosed = false
+        window.setFrameAutosaveName("MoveLiveMain")
+        let view = NSHostingView(rootView: MainView(session: session))
+        view.sizingOptions = [.minSize]
+        window.contentView = view
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        session.start()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationWillTerminate(_ notification: Notification) { session.close() }
+}
+
+let arguments = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-psn_") }
+if !arguments.isEmpty { exit(AgentCLI.run(Array(arguments))) }
+let application = NSApplication.shared
+let delegate = ApplicationDelegate()
+application.setActivationPolicy(.regular)
+application.delegate = delegate
+application.run()

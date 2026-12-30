@@ -1,0 +1,18 @@
+# Build output
+/build/
+/.build/
+DerivedData/
+*.app/
+*.iconset/
+*.icns
+*.dSYM/
+*.o
+*.swiftmodule
+
+# Local files
+.DS_Store
+xcuserdata/
+*.xcuserstate
+*.log
+.env
+.env.*
